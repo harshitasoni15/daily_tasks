@@ -1,0 +1,38 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      MONGODB_URI: ${MONGODB_URI:?Set MONGODB_URI in day-3-mongodb-schemas/.env}
+    depends_on:
+      mongo:
+        condition: service_healthy
+    restart: "no"
+
+  mongo:
+    image: mongo:7.0
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGODB_ROOT_USERNAME:?Set MONGODB_ROOT_USERNAME in day-3-mongodb-schemas/.env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGODB_ROOT_PASSWORD:?Set MONGODB_ROOT_PASSWORD in day-3-mongodb-schemas/.env}
+      MONGO_INITDB_DATABASE: ${MONGODB_DATABASE:-clinic_appointments}
+      MONGODB_DATABASE: ${MONGODB_DATABASE:-clinic_appointments}
+      MONGODB_APP_USERNAME: ${MONGODB_APP_USERNAME:?Set MONGODB_APP_USERNAME in day-3-mongodb-schemas/.env}
+      MONGODB_APP_PASSWORD: ${MONGODB_APP_PASSWORD:?Set MONGODB_APP_PASSWORD in day-3-mongodb-schemas/.env}
+    volumes:
+      - mongo_data:/data/db
+      - ./mongo-init.js:/docker-entrypoint-initdb.d/01-create-app-user.js:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "mongosh --quiet --username \"$$MONGODB_APP_USERNAME\" --password \"$$MONGODB_APP_PASSWORD\" --authenticationDatabase \"$$MONGODB_DATABASE\" \"$$MONGODB_DATABASE\" --eval \"quit(db.adminCommand('ping').ok ? 0 : 1)\"",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  mongo_data:

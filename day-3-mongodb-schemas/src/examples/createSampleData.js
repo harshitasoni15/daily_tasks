@@ -26,12 +26,6 @@ async function main() {
 
   const appointments = await getPatientAppointments(patient._id);
   console.log(`Created one patient and ${appointments.length} appointment(s).`);
-  console.log(appointments.map((appointment) => ({
-    doctorName: appointment.doctorName,
-    appointmentDate: appointment.appointmentDate,
-    status: appointment.status,
-    patientName: appointment.patientId.fullName
-  })));
 }
 
 main()

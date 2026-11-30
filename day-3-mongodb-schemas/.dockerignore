@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+!.env.example
+node_modules
+coverage
+.cache
+npm-debug.log*
+tests
+README.md
