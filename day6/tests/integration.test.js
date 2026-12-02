@@ -24,11 +24,6 @@ const studentData = () => ({
   password: 'student-password-123'
 });
 
-async function login(email, password) {
-  const response = await request(app).post('/api/auth/login').send({ email, password });
-  return response.body.data && response.body.data.token;
-}
-
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   await mongoose.connect(mongoServer.getUri());

@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install lint dependencies
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+  test:
+    name: Test ${{ matrix.project }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - day-2-rest-api
+          - day-3-mongodb-schemas
+          - day-4-express-middleware-validation
+          - day5
+          - day6
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ matrix.project }}/package-lock.json
+
+      - name: Install project dependencies
+        working-directory: ${{ matrix.project }}
+        run: npm ci
+
+      - name: Run unit and project tests
+        working-directory: ${{ matrix.project }}
+        run: npm test
+
+      - name: Run integration tests when configured
+        working-directory: ${{ matrix.project }}
+        run: npm run test:integration --if-present
+
+      - name: Build frontend when configured
+        if: matrix.project == 'day5'
+        working-directory: ${{ matrix.project }}
+        run: npm run build
