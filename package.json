@@ -1,0 +1,13 @@
+{
+  "name": "daily-tasks-ci",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "lint": "eslint \"day-2-rest-api/**/*.js\" \"day-3-mongodb-schemas/**/*.js\" \"day-4-express-middleware-validation/**/*.js\" \"day5/src/**/*.{js,jsx}\" \"day6/**/*.js\""
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.0",
+    "eslint": "^10.0.0",
+    "globals": "^16.5.0"
+  }
+}
