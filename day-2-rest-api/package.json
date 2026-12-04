@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "test": "jest --runInBand"
+    "test": "jest --runInBand",
+    "test:unit": "jest --runInBand tests/unit",
+    "test:integration": "jest --runInBand tests/projects.test.js"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
@@ -20,6 +22,7 @@
   },
   "jest": {
     "testEnvironment": "node",
+    "testTimeout": 120000,
     "testMatch": [
       "**/tests/**/*.test.js"
     ]

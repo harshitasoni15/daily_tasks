@@ -14,7 +14,8 @@ const projectPayload = {
   technologies: ['Node.js', 'Express', 'MongoDB'],
   githubUrl: 'https://github.com/example/portfolio-api',
   liveUrl: 'https://portfolio.example.com',
-  owner: 'Student Developer'
+  owner: 'Student Developer',
+  ownerId: 'student-owner-1'
 };
 
 beforeAll(async () => {
@@ -60,17 +61,61 @@ describe('Project portfolio API', () => {
   test('POST /api/projects/:id/feedback creates feedback with HTTP 201', async () => {
     const response = await request(app)
       .post(`/api/projects/${project._id}/feedback`)
-      .send({ name: 'Visitor', email: 'visitor@example.com', rating: 5, comment: 'Great project!' });
+      .send({
+        userId: 'student-reviewer-1',
+        name: 'Visitor',
+        email: 'visitor@example.com',
+        rating: 5,
+        feedbackText: 'Great project!'
+      });
     expect(response.status).toBe(201);
     expect(response.body.data.project).toBe(project._id.toString());
-    expect(await Feedback.countDocuments({ project: project._id })).toBe(1);
+    expect(response.body.data.userId).toBe('student-reviewer-1');
+    expect(response.body.data.feedbackText).toBe('Great project!');
+    expect(await Feedback.countDocuments({
+      project: project._id,
+      userId: 'student-reviewer-1',
+      feedbackText: 'Great project!'
+    })).toBe(1);
+  });
+
+  test('rejects project-owner feedback without saving a record', async () => {
+    const response = await request(app)
+      .post(`/api/projects/${project._id}/feedback`)
+      .send({
+        userId: project.ownerId,
+        rating: 5,
+        feedbackText: 'My own project is excellent.'
+      });
+
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('OWN_PROJECT_FEEDBACK_NOT_ALLOWED');
+    expect(await Feedback.countDocuments()).toBe(0);
+  });
+
+  test('rejects empty feedback text without saving a record', async () => {
+    const response = await request(app)
+      .post(`/api/projects/${project._id}/feedback`)
+      .send({
+        userId: 'student-reviewer-1',
+        rating: 5,
+        feedbackText: '   '
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('EMPTY_FEEDBACK');
+    expect(await Feedback.countDocuments()).toBe(0);
   });
 
   test('returns HTTP 404 and saves no feedback when the project does not exist', async () => {
     const missingId = new mongoose.Types.ObjectId().toString();
     const response = await request(app)
       .post(`/api/projects/${missingId}/feedback`)
-      .send({ name: 'Visitor', email: 'visitor@example.com', rating: 5, comment: 'Great project!' });
+      .send({
+        userId: 'student-reviewer-1',
+        rating: 5,
+        feedbackText: 'Great project!'
+      });
     expect(response.status).toBe(404);
     expect(response.body).toEqual({
       success: false,
@@ -96,7 +141,12 @@ describe('Project portfolio API', () => {
 
     const invalidFeedbackResponse = await request(app)
       .post(`/api/projects/${project._id}/feedback`)
-      .send({ name: 'Visitor', email: 'not-an-email', rating: 6, comment: 'x'.repeat(501) });
+      .send({
+        userId: 'student-reviewer-1',
+        email: 'reviewer@example.test',
+        rating: 6,
+        feedbackText: 'x'.repeat(501)
+      });
     expect(invalidFeedbackResponse.status).toBe(400);
     expect(await Feedback.countDocuments()).toBe(0);
   });

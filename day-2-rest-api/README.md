@@ -1,6 +1,6 @@
 # Course Project Portfolio REST API
 
-A beginner-friendly Express and MongoDB REST API for students to publish course projects and for visitors to browse projects and submit ratings and feedback.
+A beginner-friendly Express and MongoDB REST API for students to publish course projects and for students/instructors to browse projects and submit feedback.
 
 ## Technologies
 
@@ -82,18 +82,19 @@ The API base URL is `http://localhost:3000` unless `PORT` is changed.
 
 ## Data models and validation
 
-**Project** stores `title`, `description`, `technologies`, `githubUrl`, `liveUrl`, `owner`, `published`, and `createdAt`. Projects default to published; set `published: false` to keep a project out of the public listing.
+**Project** stores `title`, `description`, `technologies`, `githubUrl`, `liveUrl`, display `owner`, `ownerId`, `published`, and `createdAt`. Projects default to published; set `published: false` to keep a project out of the public listing.
 
-**Feedback** stores a MongoDB `project` reference, visitor `name`, `email`, `rating`, `comment`, and `createdAt`. Feedback is kept in its own collection and related to its project by ObjectId. Project detail responses include a `feedback` array populated from that relationship.
+**Feedback** stores a MongoDB `project` reference, `userId`, `feedbackText`, `rating`, optional visitor `name`/`email` and legacy `comment`, and `createdAt`. Feedback is kept in its own collection and related to its project by ObjectId. Project detail responses include a `feedback` array populated from that relationship.
 
 Validation rules:
 
-- Project title, description, technologies, GitHub URL, and owner are required.
+- Project title, description, technologies, GitHub URL, live demo URL, display owner, and owner ID are required.
 - Technologies must be a non-empty array of non-empty strings.
-- GitHub URL is required; live demo URL is optional. Supplied URLs must use HTTP or HTTPS.
-- Feedback name, valid email, integer rating, and comment are required.
+- Both project URLs must use HTTP or HTTPS.
+- Feedback user ID, non-empty feedback text, and integer rating are required. Optional email values must be valid.
 - Rating must be an integer from 1 through 5.
-- Comment must be at most 500 characters.
+- Feedback text/comment must be at most 500 characters.
+- A project owner cannot submit feedback on their own project.
 - IDs in project routes must be 24-character hexadecimal MongoDB ObjectIds.
 - Invalid request data returns HTTP 400. Invalid data is rejected before creating a document.
 
@@ -114,7 +115,8 @@ Request:
   "technologies": ["Node.js", "Express", "MongoDB"],
   "githubUrl": "https://github.com/example/portfolio-api",
   "liveUrl": "https://portfolio.example.com",
-  "owner": "Student Developer"
+  "owner": "Student Developer",
+  "ownerId": "student-owner-1"
 }
 ```
 
@@ -131,6 +133,7 @@ Success response (generated values abbreviated):
     "githubUrl": "https://github.com/example/portfolio-api",
     "liveUrl": "https://portfolio.example.com",
     "owner": "Student Developer",
+    "ownerId": "student-owner-1",
     "published": true,
     "createdAt": "2026-01-01T00:00:00.000Z"
   }
@@ -165,6 +168,7 @@ Unpublished projects are excluded.
     "githubUrl": "https://github.com/example/portfolio-api",
     "liveUrl": "https://portfolio.example.com",
     "owner": "Student Developer",
+    "ownerId": "student-owner-1",
     "published": true,
     "createdAt": "2026-01-01T00:00:00.000Z",
     "feedback": []
@@ -180,16 +184,20 @@ Request:
 
 ```json
 {
+  "userId": "student-reviewer-1",
   "name": "Portfolio Visitor",
   "email": "visitor@example.com",
   "rating": 5,
-  "comment": "Clear presentation and a useful project."
+  "feedbackText": "Clear presentation and a useful project."
 }
 ```
+
+`userId` must differ from the project's `ownerId`; a self-review returns **403 Forbidden**. For backwards compatibility, `comment` can be used instead of `feedbackText`; the API stores the canonical `feedbackText` too.
 
 ## Error statuses and documented failure case
 
 - **400 Bad Request** — required fields missing, invalid email/rating/comment/URL, or malformed ObjectId.
+- **403 Forbidden** — the project owner attempted to submit their own feedback.
 - **404 Not Found** — a valid project ID does not match an existing project.
 - **500 Internal Server Error** — unexpected server/database errors; internal details are not returned.
 
@@ -245,3 +253,113 @@ git push origin main
 ```
 
 Confirm your intended branch and remote before pushing. `.env` is ignored; commit only `.env.example`, never real credentials.
+
+## Day 10 — Testing Strategy
+
+### Assumptions and business rules
+
+- The existing Day 2 portfolio API is the application under test; its MongoDB-backed API and earlier tests are retained.
+- A project has a non-empty title and description, a valid HTTP(S) GitHub URL and live demo URL, a display owner, and an `ownerId`.
+- A feedback request supplies `userId`, integer `rating` 1–5, and non-empty `feedbackText`. An optional legacy `comment` is accepted as an alias for feedback text, and optional name/email metadata is retained.
+- A user ID equal to the project's `ownerId` cannot submit feedback. A different user can.
+- IDs are simple string identifiers in this assignment, not authenticated identities. Production must derive user ID from a verified login/token rather than trusting a request body.
+- The integration test uses the existing `mongodb-memory-server` package. It does not need a real or hosted database.
+
+### Unit versus integration tests
+
+A **unit test** checks one small business rule directly, without HTTP or MongoDB. For example, `validateFeedbackRating(6)` must reject the rating. Assertions (`expect`) compare the actual result/error to what the rule expects. Each test is a separate case; boundaries such as 1, 5, empty values, and owner-equals-reviewer are edge cases. **Coverage** describes which code paths have tests; passing tests do not automatically mean every line or possible behavior is covered.
+
+An **integration test** sends an HTTP request through Express with Supertest and MongoDB Memory Server. It checks routing, request validation, project lookup, ownership rules, persistence, HTTP status, and response JSON together. Unit tests isolate the rules; the API integration test checks that the pieces are connected correctly.
+
+### Tools and project structure
+
+- **Node.js** runs the JavaScript backend.
+- **Express** maps HTTP routes to controllers.
+- **Jest** runs tests and checks assertions.
+- **Supertest** sends requests to the Express application and checks responses.
+- **MongoDB Memory Server** supplies temporary, isolated data for API integration tests; nothing is written to a real DB.
+
+Relevant Day 10 additions and updates:
+
+```text
+day-2-rest-api/
+├── src/
+│   ├── services/projectFeedbackRules.js
+│   ├── controllers/projectController.js
+│   └── models/{Project,Feedback}.js
+├── tests/
+│   ├── unit/projectFeedbackRules.test.js
+│   └── projects.test.js
+├── package.json
+└── README.md
+```
+
+`projectFeedbackRules.js` holds the rules separately from Jest. `projects.test.js` is the existing Supertest integration suite, now extended for owner checks, request/response behavior, and persisted feedback. Jest already uses the Node test environment and finds `tests/**/*.test.js`; the timeout is set to 120 seconds for starting the in-memory MongoDB.
+
+### Three unit test cases
+
+| Test | Input and expected result | Assertion and bug prevented |
+|---|---|---|
+| Project validation | Empty title and missing description throw their validation errors; valid title/description and HTTP(S) GitHub/live URLs return `true`. Invalid URLs are rejected. | `toThrow`/`toBe(true)` prevents incomplete projects and malformed or unsafe links from being accepted. |
+| Rating boundaries | Ratings 0 and 6 throw `INVALID_RATING`; 1 and 5 return `true`. | Prevents out-of-range or fractional ratings from corrupting project feedback scores. |
+| Owner restriction | `projectOwnerId === userId` throws HTTP 403 rule `OWN_PROJECT_FEEDBACK_NOT_ALLOWED`; a different student succeeds. Empty text is also rejected. | Prevents self-review and empty feedback. |
+
+### API integration test
+
+The existing `POST /api/projects/:id/feedback` flow now accepts a `userId`, rating, and feedback text, looks up the project, checks that the submitter is not its owner, creates a Feedback document, and returns **201** with the stored feedback. The test verifies the response fields and queries MongoDB Memory Server to confirm the record was stored. Other integration cases verify that owner feedback returns **403** and is not stored, empty text returns **400**, and invalid ratings are rejected.
+
+### Reproduced failure and fix
+
+To demonstrate a bad change, I temporarily changed the rule from `rating > 5` to `rating > 6`, which incorrectly allowed rating 6. I ran:
+
+```powershell
+npx jest --runInBand tests/unit/projectFeedbackRules.test.js -t "rejects ratings below one and above five"
+```
+
+Jest failed on `validateFeedbackRating(6)` with:
+
+```text
+Expected asymmetric matcher: ObjectContaining {"code": "INVALID_RATING"}
+Received function did not throw
+```
+
+Root cause: the upper-bound comparison mistakenly used 6 instead of 5. I restored `rating > 5`; the focused unit suite then passed all three tests. The incorrect condition is not present in the final implementation.
+
+### Run the tests and read the results
+
+From `day-2-rest-api`:
+
+```powershell
+npm ci
+npm run test:unit
+npm run test:integration
+npm test
+```
+
+`PASS` means Jest ran the test and its assertions matched expected behavior. `FAIL` names the test and assertion where actual and expected values differ; read the first failure and its source line. The unit command should report **3 passing unit tests**. The integration command includes the full portfolio/Supertest suite, including feedback success, owner rejection, empty feedback, invalid rating, and persisted-record assertions. The full command runs both unit and integration test files.
+
+### Verification evidence and limitations
+
+- `npm run test:unit` — executed after the fix: **1 suite passed, 3 tests passed**.
+- Controlled failing run — executed with the temporary rating-6 bug: failed as shown above; the correct implementation was restored and unit tests passed.
+- `node --check` on the changed JavaScript and JSON parsing of the Postman collection — passed.
+- `npm run test:integration` — attempted first with Jest's default 5-second hook timeout, then rerun after setting `testTimeout` to 120 seconds. MongoDB Memory Server then failed to connect because the sandbox denied its local socket (`connect EACCES 127.0.0.1:<port>`); the API integration assertions could not run here.
+- `npm test` — not rerun after the focused integration run exposed the sandbox socket restriction; it includes the same blocked integration suite. Run it in a normal local environment after `npm ci`.
+- `npm audit` — reports an existing critical `cross-spawn` advisory in the project's dependency tree. No broad dependency upgrade was made as part of this testing assignment.
+
+No screenshots or successful API integration result are claimed where the environment did not produce them. To collect evidence locally, capture the Jest summary for `npm run test:unit`, the temporary failing test output above by repeating the controlled edit/run/restore steps, and the Supertest success response/test summary from `npm run test:integration` on a machine that can start the MongoDB Memory Server.
+
+### Trade-off
+
+Unit tests are fast and pinpoint which rule broke; integration tests give confidence that routing, validation, ownership lookup, and saving work together, but take longer and need an isolated database process. Start with the important business-rule boundaries and one end-to-end feedback flow, then add coverage as features grow. More tests improve regression detection, but increase runtime and maintenance.
+
+### Git submission
+
+From the repository root, review and commit only after you are satisfied with the tests:
+
+```powershell
+git status --short
+git add day-2-rest-api
+git diff --cached --check
+git commit -m "test: add unit and integration tests for project feedback workflow"
+```

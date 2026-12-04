@@ -6,20 +6,35 @@ const feedbackSchema = new mongoose.Schema({
     ref: 'Project',
     required: true
   },
+  userId: {
+    type: String,
+    required: [true, 'Feedback user ID is required'],
+    trim: true,
+    minlength: 1,
+    maxlength: 100
+  },
+  feedbackText: {
+    type: String,
+    required: [true, 'Feedback text is required'],
+    trim: true,
+    minlength: 1,
+    maxlength: [500, 'Feedback must not exceed 500 characters']
+  },
   name: {
     type: String,
-    required: [true, 'Visitor name is required'],
     trim: true,
     minlength: 2,
     maxlength: 100
   },
   email: {
     type: String,
-    required: [true, 'Visitor email is required'],
     trim: true,
     lowercase: true,
     maxlength: 254,
-    match: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'A valid email address is required']
+    validate: {
+      validator: (value) => !value || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value),
+      message: 'A valid email address is required'
+    }
   },
   rating: {
     type: Number,
@@ -33,7 +48,6 @@ const feedbackSchema = new mongoose.Schema({
   },
   comment: {
     type: String,
-    required: [true, 'Comment is required'],
     trim: true,
     maxlength: [500, 'Comment must not exceed 500 characters']
   },
