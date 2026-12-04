@@ -35,10 +35,10 @@ const projectSchema = new mongoose.Schema(
     },
     liveUrl: {
       type: String,
+      required: [true, 'Live demo URL is required'],
       trim: true,
-      default: '',
       validate: {
-        validator: (value) => value === '' || isHttpUrl(value),
+        validator: isHttpUrl,
         message: 'Live URL must be a valid HTTP or HTTPS URL'
       }
     },
@@ -47,6 +47,13 @@ const projectSchema = new mongoose.Schema(
       required: [true, 'Project owner is required'],
       trim: true,
       minlength: 2,
+      maxlength: 100
+    },
+    ownerId: {
+      type: String,
+      required: [true, 'Project owner ID is required'],
+      trim: true,
+      minlength: 1,
       maxlength: 100
     },
     published: {

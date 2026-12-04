@@ -18,7 +18,7 @@
         "header": [{ "key": "Content-Type", "value": "application/json" }],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"title\": \"Portfolio API\",\n  \"description\": \"A project portfolio API built for a course assignment.\",\n  \"technologies\": [\"Node.js\", \"Express\", \"MongoDB\"],\n  \"githubUrl\": \"https://github.com/example/portfolio-api\",\n  \"liveUrl\": \"https://portfolio.example.com\",\n  \"owner\": \"Student Developer\"\n}"
+          "raw": "{\n  \"title\": \"Portfolio API\",\n  \"description\": \"A project portfolio API built for a course assignment.\",\n  \"technologies\": [\"Node.js\", \"Express\", \"MongoDB\"],\n  \"githubUrl\": \"https://github.com/example/portfolio-api\",\n  \"liveUrl\": \"https://portfolio.example.com\",\n  \"owner\": \"Student Developer\",\n  \"ownerId\": \"student-owner-1\"\n}"
         },
         "url": "{{baseUrl}}/api/projects"
       },
@@ -77,7 +77,7 @@
         "header": [{ "key": "Content-Type", "value": "application/json" }],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"name\": \"Portfolio Visitor\",\n  \"email\": \"visitor@example.com\",\n  \"rating\": 5,\n  \"comment\": \"Clear presentation and a useful project.\"\n}"
+          "raw": "{\n  \"userId\": \"student-reviewer-1\",\n  \"name\": \"Portfolio Visitor\",\n  \"email\": \"visitor@example.com\",\n  \"rating\": 5,\n  \"feedbackText\": \"Clear presentation and a useful project.\"\n}"
         },
         "url": "{{baseUrl}}/api/projects/{{projectId}}/feedback"
       },
@@ -87,7 +87,8 @@
           "type": "text/javascript",
           "exec": [
             "pm.test('Feedback submitted with HTTP 201', function () { pm.response.to.have.status(201); });",
-            "pm.expect(pm.response.json().data.project).to.eql(pm.collectionVariables.get('projectId'));"
+            "pm.expect(pm.response.json().data.project).to.eql(pm.collectionVariables.get('projectId'));",
+            "pm.expect(pm.response.json().data.userId).to.eql('student-reviewer-1');"
           ]
         }
       }]
@@ -109,7 +110,7 @@
         "header": [{ "key": "Content-Type", "value": "application/json" }],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"name\": \"Portfolio Visitor\",\n  \"email\": \"visitor@example.com\",\n  \"rating\": 4,\n  \"comment\": \"Testing the missing project response.\"\n}"
+          "raw": "{\n  \"userId\": \"student-reviewer-1\",\n  \"name\": \"Portfolio Visitor\",\n  \"email\": \"visitor@example.com\",\n  \"rating\": 4,\n  \"feedbackText\": \"Testing the missing project response.\"\n}"
         },
         "url": "{{baseUrl}}/api/projects/{{missingProjectId}}/feedback"
       },
@@ -162,7 +163,7 @@
         "header": [{ "key": "Content-Type", "value": "application/json" }],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"name\": \"Visitor\",\n  \"email\": \"not-an-email\",\n  \"rating\": 9,\n  \"comment\": \"Invalid values\"\n}"
+          "raw": "{\n  \"userId\": \"student-reviewer-1\",\n  \"name\": \"Visitor\",\n  \"email\": \"visitor@example.com\",\n  \"rating\": 9,\n  \"feedbackText\": \"Invalid values\"\n}"
         },
         "url": "{{baseUrl}}/api/projects/{{projectId}}/feedback"
       },
