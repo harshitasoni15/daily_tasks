@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Patient = require('../models/Patient');
 const Appointment = require('../models/Appointment');
 const { toSafeError } = require('../utils/safeErrors');
+const { appointmentCache } = require('./appointmentCache');
 
 class ServiceError extends Error {
   constructor(status, code, message) {
@@ -30,7 +31,9 @@ async function createAppointment(patientId, appointmentData) {
   }
 
   try {
-    return await Appointment.create({ ...appointmentData, patientId });
+    const appointment = await Appointment.create({ ...appointmentData, patientId });
+    await appointmentCache.invalidate(patientId.toString());
+    return appointment;
   } catch (error) {
     throw toSafeError(error);
   }
@@ -41,14 +44,63 @@ async function getPatientAppointments(patientId) {
     throw new ServiceError(400, 'INVALID_PATIENT_ID', 'Patient ID must be a valid ObjectId');
   }
 
-  return Appointment.find({ patientId })
+  const patientKey = patientId.toString();
+  const cachedAppointments = await appointmentCache.get(patientKey);
+  if (cachedAppointments !== null) {
+    return cachedAppointments;
+  }
+
+  const appointments = await Appointment.find({ patientId })
     .sort({ appointmentDate: 1 })
-    .populate('patientId', 'fullName');
+    .populate('patientId', 'fullName')
+    .lean();
+  await appointmentCache.set(patientKey, appointments);
+  return appointments;
+}
+
+async function updateAppointment(appointmentId, updates) {
+  if (!mongoose.isObjectIdOrHexString(appointmentId)) {
+    throw new ServiceError(400, 'INVALID_APPOINTMENT_ID', 'Appointment ID must be a valid ObjectId');
+  }
+  const allowedFields = ['doctorName', 'appointmentDate', 'reason', 'status'];
+  if (!updates || typeof updates !== 'object' || Array.isArray(updates) ||
+      Object.keys(updates).length === 0 ||
+      Object.keys(updates).some((field) => !allowedFields.includes(field))) {
+    throw new ServiceError(400, 'INVALID_APPOINTMENT_UPDATE', 'Appointment update contains invalid fields');
+  }
+
+  try {
+    const appointment = await Appointment.findByIdAndUpdate(
+      appointmentId,
+      updates,
+      { new: true, runValidators: true }
+    );
+    if (appointment) {
+      await appointmentCache.invalidate(appointment.patientId.toString());
+    }
+    return appointment;
+  } catch (error) {
+    throw toSafeError(error);
+  }
+}
+
+async function deleteAppointment(appointmentId) {
+  if (!mongoose.isObjectIdOrHexString(appointmentId)) {
+    throw new ServiceError(400, 'INVALID_APPOINTMENT_ID', 'Appointment ID must be a valid ObjectId');
+  }
+
+  const appointment = await Appointment.findByIdAndDelete(appointmentId);
+  if (appointment) {
+    await appointmentCache.invalidate(appointment.patientId.toString());
+  }
+  return appointment;
 }
 
 module.exports = {
   ServiceError,
   createPatient,
   createAppointment,
-  getPatientAppointments
+  getPatientAppointments,
+  updateAppointment,
+  deleteAppointment
 };

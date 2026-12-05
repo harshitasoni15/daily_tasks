@@ -144,10 +144,58 @@ docker compose exec mongo sh -lc 'mongosh --quiet --username "$MONGODB_APP_USERN
 
 The old records remain because `mongo_data` is a named volume; the one-shot sample script adds another sample on each fresh app-container creation. Do not use `docker compose down -v` for this check: `-v` deletes the persistent database volume. The sample records use fictional data only.
 
-### Verification performed for this change
+## Day 11 — Redis caching for patient appointments
 
-- `npm test` — passed (6 schema tests).
-- `node --check mongo-init.js` and `node --check src/examples/createSampleData.js` — passed.
-- Compose YAML parsed with the installed `js-yaml` parser; service definitions, healthy dependency, named volume, and absence of a published MongoDB port were checked.
-- `npm run test:integration` — blocked by the sandbox denying MongoDB Memory Server's local socket bind (`EACCES 127.0.0.1`).
-- Docker Engine reports version 28.5.1, but `docker compose version` reports that Compose is an unknown command; Docker also cannot read the user's Docker CLI config in this sandbox. Therefore Compose config/build/start/log/health and named-volume persistence commands could not be run here, and no Docker persistence result is claimed.
+Redis now optionally caches the existing `getPatientAppointments(patientId)` service query. This project still has no Express server or HTTP routes, so it does not expose a new `GET /api/appointments` endpoint. If an authenticated API is added later, this service can back a patient-scoped route such as `GET /api/patients/:patientId/appointments`; the route must derive or verify the patient ID from the authenticated identity before calling the service.
+
+### Cache behavior
+
+- **Cache key:** `appointments:patient:<patient ObjectId>`. Each patient's appointment list has a separate entry; no global appointment list is cached.
+- **TTL:** `REDIS_CACHE_TTL_SECONDS`, default `60` seconds. The short expiry limits how long stale data can remain if invalidation fails.
+- **Read:** validate the patient ID, look up the patient-scoped Redis entry, and return a hit without querying MongoDB. On a miss or Redis error, query MongoDB, populate only the patient's `fullName`, and attempt to cache the JSON-safe result.
+- **Invalidation:** successful appointment creation, update, and deletion remove the corresponding patient's list key. Redis errors during invalidation are logged without patient details; the TTL is the fallback.
+- **Privacy:** Redis keys and hit/miss logs contain no patient names, email, phone, or appointment reason. Cache payloads are patient-scoped and contain the fields returned by the existing appointment query. Redis should remain on a private network and use authentication/TLS in production. The project has no authentication middleware, so a future HTTP route must enforce ownership before this service is used; cache keys are not an authorization mechanism. Never cache credentials or tokens.
+- **Failure mode:** Redis is an optional cache. If unavailable, the service continues with MongoDB. Cache errors are logged without including patient data.
+
+`src/config/redis.js` reads `REDIS_URL` and provides a reusable Redis client. `src/services/appointmentCache.js` owns the key format, TTL, and safe cache operations. `appointmentService.js` owns the cache-aside read and write invalidation behavior.
+
+### Run Redis and tests
+
+The Compose file starts Redis 7 alongside MongoDB. Redis has a `PING` health check and is not published to the host. The sample-data app waits for MongoDB, but does not require Redis to be healthy: Redis is optional, so a cache outage must not block database operations.
+
+```powershell
+Copy-Item .env.example .env
+# Replace the MongoDB placeholder passwords in .env before starting Compose.
+docker compose up -d mongo redis
+docker compose ps
+```
+
+For running the Node.js example directly on your computer, configure `MONGODB_URI` for your local MongoDB and set `REDIS_URL=redis://127.0.0.1:6379` in `.env`. Start Redis separately (for example, `docker run -d --name clinic-redis -p 6379:6379 redis:7-alpine`; stop it with `docker stop clinic-redis`) or omit Redis and the service will use MongoDB directly. The Compose URL `redis://redis:6379` is only resolvable by containers on the Compose network.
+
+Run cache/service unit tests, including the simulated Redis-unavailable case, cache expiry, patient key isolation, write invalidation, and ten-read query-count comparison:
+
+```powershell
+npm test
+```
+
+Run the existing MongoDB-backed integration suite separately:
+
+```powershell
+npm run test:integration
+```
+
+### Query-count and response-time comparison
+
+The automated service test simulates ten requests while a cache entry remains valid and asserts **one MongoDB query**: request one misses and fills the cache; requests two through ten hit it. Without Redis, ten reads would issue ten MongoDB queries. This is a query-count test with a mocked cache, not a live Redis benchmark. No wall-clock latency measurement is claimed: cache hits avoid the MongoDB query and its network/processing cost, but the actual response-time improvement depends on deployment and data size and must be benchmarked in that environment.
+
+### New service operations
+
+`updateAppointment(appointmentId, updates)` accepts only `doctorName`, `appointmentDate`, `reason`, and `status`, and validates changes through Mongoose. `deleteAppointment(appointmentId)` removes an appointment. Both invalidate the associated patient's list after a successful database change. These are service functions, not new HTTP endpoints.
+
+### Verification performed
+
+- `npm test` — passed: 3 suites, 14 tests, including the cache hit/miss, TTL, invalidation, patient-key separation, and Redis-unavailable unit cases.
+- The ten-read service test asserted one database query using a mocked cache; it is not a live Redis or latency benchmark.
+- `npm run test:integration` — attempted, but MongoDB Memory Server could not connect because the sandbox denied its local socket (`EACCES 127.0.0.1:<port>`). The database-backed suite is not verified here.
+- `docker compose config --quiet` — not verified because this environment reports that `docker compose` is an unknown command and cannot read the user's Docker CLI config. Redis container startup and its health check must be verified on a machine with Docker Compose available.
+- No live Redis response-time measurement is claimed.
