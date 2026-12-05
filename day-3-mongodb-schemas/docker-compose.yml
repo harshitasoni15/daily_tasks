@@ -5,6 +5,8 @@ services:
       dockerfile: Dockerfile
     environment:
       MONGODB_URI: ${MONGODB_URI:?Set MONGODB_URI in day-3-mongodb-schemas/.env}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      REDIS_CACHE_TTL_SECONDS: ${REDIS_CACHE_TTL_SECONDS:-60}
     depends_on:
       mongo:
         condition: service_healthy
@@ -32,6 +34,16 @@ services:
       timeout: 5s
       retries: 12
       start_period: 10s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
     restart: unless-stopped
 
 volumes:

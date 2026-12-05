@@ -6,12 +6,13 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/examples/createSampleData.js",
-    "test": "jest --runInBand --runTestsByPath tests/schema.test.js",
+    "test": "jest --runInBand --runTestsByPath tests/schema.test.js tests/appointmentCache.test.js tests/appointmentServiceCache.test.js",
     "test:integration": "jest --runInBand --runTestsByPath tests/integration.test.js"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
-    "mongoose": "^8.9.5"
+    "mongoose": "^8.9.5",
+    "redis": "^4.7.0"
   },
   "devDependencies": {
     "jest": "^29.7.0",

@@ -1,6 +1,7 @@
 require('dotenv').config();
 const mongoose = require('mongoose');
 const connectDatabase = require('../config/database');
+const { disconnectRedis } = require('../config/redis');
 
 const {
   createPatient,
@@ -34,5 +35,5 @@ main()
     process.exitCode = 1;
   })
   .finally(async () => {
-    await mongoose.disconnect();
+    await Promise.all([mongoose.disconnect(), disconnectRedis()]);
   });
