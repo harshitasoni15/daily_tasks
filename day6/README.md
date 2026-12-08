@@ -149,6 +149,108 @@ Integration tests use `mongodb-memory-server`, including user registration/hash 
 
 Verification in the current restricted environment: `npm test` passed 15 unit tests across 3 suites; `npm audit` reported zero vulnerabilities. The integration command was attempted, but MongoDB could not connect to its local ephemeral socket (`EACCES 127.0.0.1:<port>`). The eight database-backed integration cases are therefore unverified here.
 
+## Day 13 — Real-time exam attempt tracking
+
+Socket.IO now lets an authenticated student join an active exam, receive question content, save answers, navigate questions, and submit an attempt. The existing JWT middleware rules are reused: the handshake token is verified with the configured `JWT_SECRET`, only `student` tokens are accepted, and the student ID always comes from the signed token. Question payloads project only prompts and options; `correctOption` is never sent over Socket.IO.
+
+### Architecture
+
+```mermaid
+flowchart LR
+    Browser[Student Browser] --> Client[Socket.IO Client]
+    Client --> Auth[Socket JWT Authentication Middleware]
+    Auth --> SocketServer[Socket.IO Server]
+    SocketServer --> Service[Exam Attempt Event Handlers]
+    Service --> DB[(MongoDB)]
+    DB --> Service
+    Service -->|exam:joined, question:deliver, answer:saved, exam:updated, exam:error| SocketServer
+    SocketServer --> Client
+```
+
+The existing Express app remains the HTTP API. `src/server.js` now attaches Socket.IO to the same HTTP server/port, and `src/realtime/attemptRealtime.js` owns the authenticated socket events.
+
+### Events
+
+Every client event requires an `eventId` (1–128 characters) and the required fields below. The server ignores no extra client data: unsupported fields such as `studentId`, `timestamp`, or `correctOption` are rejected. The server generates trusted student IDs, timestamps, audit records, and event IDs for server-side events.
+
+| Direction | Event | Required payload | Result |
+|---|---|---|---|
+| Client → server | `exam:join` | `{ "examId": "...", "eventId": "join-uuid" }`; include `attemptId` when resuming | `exam:joined`, then `question:deliver` for an in-progress attempt |
+| Client → server | `answer:submit` | `{ "examId": "...", "attemptId": "...", "questionId": "...", "answer": "B", "eventId": "answer-uuid", "sequenceNumber": 1 }` | `answer:saved` and `exam:updated` |
+| Client → server | `question:navigate` | `{ "examId": "...", "attemptId": "...", "questionId": "...", "eventId": "navigate-uuid", "sequenceNumber": 2 }` | `question:deliver` and `exam:updated` |
+| Client → server | `exam:submit` | `{ "examId": "...", "attemptId": "...", "eventId": "submit-uuid", "sequenceNumber": 3 }` | `exam:updated` with submitted status; completed result is saved to the existing `Attempt` collection |
+| Server → client | `exam:joined` | Exam/attempt/student IDs, status, saved answers, current question, last sequence, timestamp | Confirms join or restores the current session |
+| Server → client | `question:deliver` | Exam/attempt IDs, question ID, prompt, option keys/text, sequence, timestamp | Contains no answer key |
+| Server → client | `answer:saved` | Event/exam/attempt/student/question IDs, selected option, sequence, timestamp | Confirms persistence; duplicate retries are marked `duplicate: true` |
+| Server → client | `exam:updated` | Event type, status, current question, sequence and IDs | Synchronizes this student's other connected tabs/devices in the private attempt room |
+| Server → client | `exam:error` | Safe message, code, timestamp | Reports authentication, ownership, validation, duplicate, or stale-event errors |
+
+Socket.IO acknowledgement callbacks are also supported; an accepted event acknowledges with `{ "success": true }`, and a rejected event receives `{ "success": false, "code": "...", "message": "..." }`.
+
+### Reconnection, authorization, duplicate and stale events
+
+- The reusable `src/realtime/client.js` client enables Socket.IO automatic reconnection. On each connection it emits `exam:join`; after receiving `exam:joined` it retains the `attemptId` and server sequence number. The server returns the saved answer state, so the client restores the in-progress attempt instead of starting another one.
+- Socket.IO buffers events emitted during a temporary disconnect. Event IDs make retries idempotent. The MongoDB update checks both the event ID and sequence number atomically with the answer/audit update, so retrying the same ID does not add another audit record.
+- Every answer, navigation, and submission needs a strictly increasing positive `sequenceNumber`. An update with a sequence at or below the stored sequence is rejected as stale and cannot overwrite a newer answer.
+- Attempts are queried by `_id`, `examId`, and the JWT's `studentId`; students receive the same `Attempt not found` response for missing or another student's attempt. Room names include both attempt and student IDs, and a socket joins only after the ownership check.
+- Reconnection with a supplied attempt ID is ownership-checked and audited as `student_reconnected`; socket disconnects are recorded server-side as `student_disconnected`.
+- Admin JWTs are not accepted by the student exam socket. Admin exam management continues over the existing protected HTTP endpoints.
+
+Example Node client usage (after logging in through the existing API):
+
+```js
+const { createExamSocket } = require('./src/realtime/client');
+
+const examSocket = createExamSocket({
+  url: 'http://localhost:3000',
+  token: studentJwt,
+  examId: publishedExamId,
+  onEvent: (name, payload) => console.log(name, payload)
+});
+
+// After exam:joined supplies the attempt ID:
+examSocket.submitAnswer(questionId, 'B');
+examSocket.navigate(nextQuestionId);
+examSocket.submitExam();
+```
+
+Do not print or share real JWTs. Production clients should protect token storage, use HTTPS/WSS, and use an explicit origin allowlist if hosted on another origin.
+
+### Database changes and audit trail
+
+- New `RealtimeAttempt` documents store the active status, owner, exam, current question, saved answers, last accepted sequence, final result reference, and an embedded audit trail.
+- Each audit entry is created by the server and includes `eventType`, `studentId`, `examId`, `attemptId`, `eventId`, server timestamp, sequence number, and server-constructed metadata. Events include exam start, join/rejoin, question view, answer submission, disconnect, and final submission.
+- A partial unique index allows only one in-progress attempt for the same student and exam. Completed real-time attempts are converted into the existing immutable `Attempt` record; `realtimeAttemptId` has a unique sparse index to make finalization idempotent.
+- This assignment stores the audit trail inside the attempt document so answer/state/audit updates are atomic. For long-running production exams, consider a separate append-only audit collection with retention controls and transactions.
+
+### Setup and run
+
+Install dependencies and configure the existing `.env`:
+
+```powershell
+Set-Location .\day6
+npm install
+```
+
+The existing `.env.example` already provides the `PORT`, `MONGODB_URI`, and `JWT_SECRET` settings. Keep the JWT secret private. Start MongoDB, then run:
+
+```powershell
+npm start
+```
+
+The Express API and Socket.IO server share the configured `PORT` (default `3000`). A client connects to that same URL with the login token in the Socket.IO `auth.token` handshake field. The `socket.io-client` dependency and reconnection helper are included for the student client.
+
+### Tests and verification
+
+```powershell
+npm test
+npm run test:integration
+```
+
+The unit suite mocks the socket and Mongo models to check JWT authorization, safe question projection, persisted audit update payloads, duplicate event suppression, stale sequence rejection, cross-student attempt denial, final Attempt creation, and client reconnection behavior. The integration suite uses a real Socket.IO client/server and MongoDB Memory Server to exercise join, question delivery, answer save/deduplication, stale event rejection, disconnect/reconnect restoration, final submission, audit entries, and another student's denial.
+
+**Verification in the current environment:** `npm test` passed 25 tests across 5 suites. `npm audit --omit=dev` reported zero production vulnerabilities. JavaScript syntax, package JSON parsing, and `git diff --check` passed. `npm run test:integration` was attempted, but MongoDB Memory Server could not connect to its local ephemeral port (`EACCES 127.0.0.1:<port>`). Both the pre-existing API integration suite and the new live Socket.IO suite are therefore unverified here; rerun the integration command on a machine that permits local MongoDB and Socket.IO sockets.
+
 ## Security notes and production limitations
 
 - **Password storage:** bcrypt hashing limits damage if the user collection is exposed. Passwords are never returned by API responses.

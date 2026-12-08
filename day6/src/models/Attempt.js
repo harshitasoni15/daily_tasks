@@ -22,6 +22,11 @@ const attemptSchema = new mongoose.Schema(
       required: true,
       immutable: true
     },
+    realtimeAttemptId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'RealtimeAttempt',
+      immutable: true
+    },
     submittedAt: { type: Date, required: true, default: Date.now, immutable: true },
     answers: { type: [answerSchema], required: true, immutable: true },
     score: { type: Number, required: true, min: 0, immutable: true },
@@ -29,6 +34,8 @@ const attemptSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+attemptSchema.index({ realtimeAttemptId: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('Attempt', attemptSchema);
 
