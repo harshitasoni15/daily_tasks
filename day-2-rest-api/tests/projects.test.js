@@ -1,9 +1,19 @@
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+
+process.env.JWT_SECRET = 'portfolio-upload-test-secret-at-least-thirty-two-characters';
+const uploadDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'portfolio-upload-test-'));
+process.env.FILE_STORAGE_DIR = uploadDirectory;
+
 const app = require('../src/app');
 const Project = require('../src/models/Project');
 const Feedback = require('../src/models/Feedback');
+const ProjectFile = require('../src/models/ProjectFile');
 
 let mongoServer;
 let project;
@@ -18,13 +28,20 @@ const projectPayload = {
   ownerId: 'student-owner-1'
 };
 
+function uploadToken(ownerId) {
+  return jwt.sign({ sub: ownerId }, process.env.JWT_SECRET, { expiresIn: '10m' });
+}
+
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   await mongoose.connect(mongoServer.getUri());
 });
 
 beforeEach(async () => {
-  await Promise.all([Project.deleteMany({}), Feedback.deleteMany({})]);
+  await Promise.all([Project.deleteMany({}), Feedback.deleteMany({}), ProjectFile.deleteMany({})]);
+  for (const filename of fs.readdirSync(uploadDirectory)) {
+    fs.unlinkSync(path.join(uploadDirectory, filename));
+  }
   project = await Project.create(projectPayload);
 });
 
@@ -33,6 +50,7 @@ afterAll(async () => {
   if (mongoServer) {
     await mongoServer.stop();
   }
+  fs.rmSync(uploadDirectory, { recursive: true, force: true });
 });
 
 describe('Project portfolio API', () => {
@@ -167,6 +185,114 @@ describe('Project portfolio API', () => {
       .send({ ...projectPayload, githubUrl: 'not-a-url' });
     expect(urlResponse.status).toBe(400);
     expect(await Project.countDocuments({ title: 'Missing fields' })).toBe(0);
+  });
+
+  test('uploads a valid PDF using a generated storage name and permits only its owner to download', async () => {
+    const pdf = Buffer.from('%PDF-1.7\nPortfolio documentation\n%%EOF\n');
+    const upload = await request(app)
+      .post(`/api/projects/${project._id}/files`)
+      .set('Authorization', `Bearer ${uploadToken(project.ownerId)}`)
+      .attach('file', pdf, {
+        filename: '../../portfolio-notes.pdf',
+        contentType: 'application/pdf'
+      });
+
+    expect(upload.status).toBe(201);
+    expect(upload.body.data.originalName).toBe('portfolio-notes.pdf');
+    expect(upload.body.data.mimeType).toBe('application/pdf');
+    expect(upload.body.data.size).toBe(pdf.length);
+    expect(upload.body.data).not.toHaveProperty('storageName');
+
+    const files = fs.readdirSync(uploadDirectory);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^[0-9a-f-]{36}\.pdf$/);
+
+    const metadata = await ProjectFile.findById(upload.body.data.id);
+    expect(metadata.ownerId).toBe(project.ownerId);
+
+    const denied = await request(app)
+      .get(upload.body.data.downloadUrl)
+      .set('Authorization', `Bearer ${uploadToken('different-student')}`);
+    expect(denied.status).toBe(403);
+    expect(denied.body.error.code).toBe('PROJECT_ACCESS_DENIED');
+
+    const download = await request(app)
+      .get(upload.body.data.downloadUrl)
+      .set('Authorization', `Bearer ${uploadToken(project.ownerId)}`);
+    expect(download.status).toBe(200);
+    expect(download.headers['content-type']).toMatch(/application\/pdf/);
+    expect(download.body).toEqual(pdf);
+  });
+
+  test('rejects uploads without authentication and for a project owned by another user', async () => {
+    const pdf = Buffer.from('%PDF-1.7\nprivate file\n%%EOF\n');
+    const unauthenticated = await request(app)
+      .post(`/api/projects/${project._id}/files`)
+      .attach('file', pdf, { filename: 'file.pdf', contentType: 'application/pdf' });
+    expect(unauthenticated.status).toBe(401);
+
+    const unauthorized = await request(app)
+      .post(`/api/projects/${project._id}/files`)
+      .set('Authorization', `Bearer ${uploadToken('different-student')}`)
+      .attach('file', pdf, { filename: 'file.pdf', contentType: 'application/pdf' });
+    expect(unauthorized.status).toBe(403);
+    expect(await ProjectFile.countDocuments()).toBe(0);
+    expect(fs.readdirSync(uploadDirectory)).toEqual([]);
+  });
+
+  test('rejects unsupported, mismatched, and oversized files', async () => {
+    const token = uploadToken(project.ownerId);
+    const unsupported = await request(app)
+      .post(`/api/projects/${project._id}/files`)
+      .set('Authorization', `Bearer ${token}`)
+      .attach('file', Buffer.from('not a supported document'), {
+        filename: 'notes.txt',
+        contentType: 'text/plain'
+      });
+    expect(unsupported.status).toBe(415);
+
+    const spoofedMime = await request(app)
+      .post(`/api/projects/${project._id}/files`)
+      .set('Authorization', `Bearer ${token}`)
+      .attach('file', Buffer.from('%PDF-1.7\ncontent\n%%EOF\n'), {
+        filename: 'notes.pdf',
+        contentType: 'image/jpeg'
+      });
+    expect(spoofedMime.status).toBe(415);
+
+    const oversized = await request(app)
+      .post(`/api/projects/${project._id}/files`)
+      .set('Authorization', `Bearer ${token}`)
+      .attach('file', Buffer.concat([
+        Buffer.from('%PDF-1.7\n'),
+        Buffer.alloc(5 * 1024 * 1024, 65)
+      ]), {
+        filename: 'large.pdf',
+        contentType: 'application/pdf'
+      });
+    expect(oversized.status).toBe(413);
+    expect(await ProjectFile.countDocuments()).toBe(0);
+    expect(fs.readdirSync(uploadDirectory)).toEqual([]);
+  });
+
+  test('removes the stored file when metadata persistence fails', async () => {
+    const createMetadata = jest.spyOn(ProjectFile, 'create')
+      .mockRejectedValueOnce(new Error('simulated metadata database failure'));
+    try {
+      const response = await request(app)
+        .post(`/api/projects/${project._id}/files`)
+        .set('Authorization', `Bearer ${uploadToken(project.ownerId)}`)
+        .attach('file', Buffer.from('%PDF-1.7\ncontent\n%%EOF\n'), {
+          filename: 'failure-case.pdf',
+          contentType: 'application/pdf'
+        });
+
+      expect(response.status).toBe(500);
+      expect(response.body.message).toBe('Internal server error');
+      expect(fs.readdirSync(uploadDirectory)).toEqual([]);
+    } finally {
+      createMetadata.mockRestore();
+    }
   });
 });
 

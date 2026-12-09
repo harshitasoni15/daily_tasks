@@ -4,3 +4,4 @@
 node_modules/
 coverage/
 .cache/
+/day-2-rest-api/private-uploads/
