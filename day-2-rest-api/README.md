@@ -194,6 +194,95 @@ Request:
 
 `userId` must differ from the project's `ownerId`; a self-review returns **403 Forbidden**. For backwards compatibility, `comment` can be used instead of `feedbackText`; the API stores the canonical `feedbackText` too.
 
+## Day 14 — Secure project file uploads
+
+### Assumptions
+
+Project portfolios commonly need screenshots and a PDF project report, so uploads complement an existing project showcase and feedback workflow. This backend currently has **no login/token-issuing endpoint and no frontend**. The file endpoints therefore accept a JWT from the surrounding authentication system; it must be signed with this API's `JWT_SECRET` and contain the authenticated user's ID in `sub` (or `userId`). The subject must match the project's existing `ownerId`. Do not use a client-supplied identity as authentication.
+
+Uploads are private to the project owner. Only JPEG (`.jpg`/`.jpeg`), PNG, WEBP, and PDF are accepted, with a **5 MiB maximum**. The API checks the extension, declared MIME type, and detected file signature. Files are stored outside `src/` and are never exposed via static hosting.
+
+### Upload flow
+
+```mermaid
+flowchart TD
+    A[Owner selects a file] --> B[POST multipart request with Bearer JWT]
+    B --> C{JWT authenticated?}
+    C -- No --> X401[Return 401; do not parse/store file]
+    C -- Yes --> D{Project exists and JWT subject owns it?}
+    D -- No --> X403[Return 403 or 404; do not parse/store file]
+    D -- Yes --> E[Check extension, declared MIME and 5 MiB limit]
+    E --> F{File passes preliminary validation?}
+    F -- No --> X415[Return 413 or 415]
+    F -- Yes --> G[Detect actual file signature]
+    G --> H{Detected type matches extension and MIME?}
+    H -- No --> X415
+    H -- Yes --> I[Generate UUID storage name]
+    I --> J[Write to private storage directory]
+    J --> K[Insert metadata only in MongoDB]
+    K --> L[Return metadata and authenticated download URL]
+    K -- Database failure --> M[Delete stored file and return generic 500]
+    J -- Storage failure --> N[Return generic 500; no metadata created]
+```
+
+### Endpoints
+
+All three endpoints require `Authorization: Bearer <JWT>`. The file form field is named `file`.
+
+| Method | Route | Access |
+|---|---|---|
+| `POST` | `/api/projects/:id/files` | Project owner uploads one file; success is **201** |
+| `GET` | `/api/projects/:id/files` | Project owner lists metadata for their files |
+| `GET` | `/api/projects/:id/files/:fileId` | Project owner downloads the private file |
+
+Example (run from a shell with `curl`; use a real token from the trusted authentication provider and never paste it into source control):
+
+```bash
+curl -i -X POST http://localhost:3000/api/projects/PROJECT_ID/files \
+  -H "Authorization: Bearer YOUR_JWT" \
+  -F "file=@./project-report.pdf;type=application/pdf"
+```
+
+Success response fields contain a generated metadata ID, sanitized original display name, detected MIME type, size, creation time, and an API `downloadUrl`. Neither the physical storage name nor server filesystem path is returned.
+
+### Storage and failure handling
+
+The `ProjectFile` MongoDB document holds the project and owner references, sanitized original display name, generated UUID filename, detected MIME type, and size. File bytes are written to `private-uploads/` by default (or an absolute `FILE_STORAGE_DIR` override). The directory is ignored by Git. The API does not expose it through `express.static`; downloads first verify the JWT, project ownership, file metadata association, and the generated storage-name format.
+
+If MongoDB metadata insertion fails after bytes were written, the controller deletes the just-written file and returns the standard generic **500 Internal Server Error**. The actual error and storage path are not returned or logged. A storage write failure produces no metadata record. If cleanup itself fails, the API still returns a generic error; an orphaned file may need operator cleanup, so monitor storage health in production.
+
+### API errors
+
+- **401** — missing, invalid, or expired bearer token.
+- **403** — valid user does not own the project.
+- **404** — project or file is missing.
+- **413** — upload exceeds 5 MiB.
+- **415** — unsupported extension/MIME or actual file bytes do not match the claimed type.
+- **500** — storage or database operation failed; no internal paths/details are returned.
+
+### Setup and testing
+
+Copy `.env.example` to `.env`, set `MONGODB_URI`, and set `JWT_SECRET` to a unique random secret of at least 32 characters that matches the trusted token issuer. Optionally set `FILE_STORAGE_DIR` to a private absolute directory outside the web root and source tree. Do not commit `.env` or uploaded bytes.
+
+```powershell
+Copy-Item .env.example .env
+npm install
+npm test
+```
+
+The upload tests use MongoDB Memory Server and a temporary storage directory. They cover a valid PDF upload and authorized download, an unsupported/mismatched file, a file over 5 MiB, unauthenticated upload, another owner's upload/download denial, and simulated MongoDB metadata failure with file cleanup. API integration tests need local MongoDB Memory Server sockets; report results only after `npm test` completes successfully.
+
+### Day 14 verification
+
+Verified in the current environment:
+
+- `npm run test:unit` — **passed: 2 suites, 7 tests**, including signature validation, generated names, auth middleware, and cleanup when metadata insertion fails.
+- `npm test` — attempted; the unit suites pass, but all 15 MongoDB-backed API tests stop during setup because MongoDB Memory Server cannot connect to its local ephemeral socket (`EACCES 127.0.0.1:<port>`). The valid multipart upload/download, authorization, oversized-file, and HTTP cleanup integration assertions are therefore **not verified here**. Run in an environment that permits local MongoDB and HTTP sockets.
+- `node --check`, package JSON parsing, and `git diff --check` — passed.
+- `npm audit --omit=dev` — **not clean**: it reports two critical advisories in the existing Mongoose/MongoDB driver chain. The installed Mongoose 8 release requires MongoDB driver `~6.20.0`; npm reports the available fix requires a breaking Mongoose 9 upgrade. I did not force a major version upgrade as part of this upload task.
+
+No uploaded files or real user data were used. The unit test stores temporary PDF bytes in an OS temporary directory and removes them after completion.
+
 ## Error statuses and documented failure case
 
 - **400 Bad Request** — required fields missing, invalid email/rating/comment/URL, or malformed ObjectId.
