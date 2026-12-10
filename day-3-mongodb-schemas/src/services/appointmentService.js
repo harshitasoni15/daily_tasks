@@ -30,8 +30,21 @@ async function createAppointment(patientId, appointmentData) {
     throw new ServiceError(404, 'PATIENT_NOT_FOUND', 'Patient not found');
   }
 
+  const allowedFields = ['doctorName', 'appointmentDate', 'reason', 'patientId'];
+  if (!appointmentData || typeof appointmentData !== 'object' || Array.isArray(appointmentData) ||
+      Object.keys(appointmentData).some((field) => !allowedFields.includes(field)) ||
+      (appointmentData.patientId !== undefined &&
+        String(appointmentData.patientId) !== String(patientId))) {
+    throw new ServiceError(400, 'INVALID_APPOINTMENT', 'Appointment contains invalid fields');
+  }
+
   try {
-    const appointment = await Appointment.create({ ...appointmentData, patientId });
+    const appointment = await Appointment.create({
+      patientId,
+      doctorName: appointmentData.doctorName,
+      appointmentDate: appointmentData.appointmentDate,
+      reason: appointmentData.reason
+    });
     await appointmentCache.invalidate(patientId.toString());
     return appointment;
   } catch (error) {
@@ -96,11 +109,33 @@ async function deleteAppointment(appointmentId) {
   return appointment;
 }
 
+async function cancelPatientAppointment(appointmentId, patientId) {
+  if (!mongoose.isObjectIdOrHexString(appointmentId) ||
+      !mongoose.isObjectIdOrHexString(patientId)) {
+    throw new ServiceError(400, 'INVALID_APPOINTMENT_ID', 'Appointment ID must be a valid ObjectId');
+  }
+
+  const appointment = await Appointment.findOneAndUpdate(
+    {
+      _id: appointmentId,
+      patientId,
+      status: { $in: ['pending', 'confirmed'] }
+    },
+    { $set: { status: 'cancelled' } },
+    { new: true, runValidators: true }
+  );
+  if (appointment) {
+    await appointmentCache.invalidate(patientId.toString());
+  }
+  return appointment;
+}
+
 module.exports = {
   ServiceError,
   createPatient,
   createAppointment,
   getPatientAppointments,
   updateAppointment,
-  deleteAppointment
+  deleteAppointment,
+  cancelPatientAppointment
 };

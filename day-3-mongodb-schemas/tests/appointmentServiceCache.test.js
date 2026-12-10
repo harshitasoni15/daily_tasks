@@ -6,7 +6,8 @@ jest.mock('../src/models/Appointment', () => ({
   create: jest.fn(),
   find: jest.fn(),
   findByIdAndUpdate: jest.fn(),
-  findByIdAndDelete: jest.fn()
+  findByIdAndDelete: jest.fn(),
+  findOneAndUpdate: jest.fn()
 }));
 
 jest.mock('../src/services/appointmentCache', () => ({
@@ -25,7 +26,8 @@ const {
   createAppointment,
   getPatientAppointments,
   updateAppointment,
-  deleteAppointment
+  deleteAppointment,
+  cancelPatientAppointment
 } = require('../src/services/appointmentService');
 
 const patientId = new mongoose.Types.ObjectId();
@@ -80,6 +82,19 @@ describe('appointment cache service integration', () => {
     expect(appointmentCache.invalidate).toHaveBeenCalledWith(patientId.toString());
   });
 
+  test('rejects an appointment whose supplied patient ID does not match the owner argument', async () => {
+    Patient.exists.mockResolvedValue({ _id: patientId });
+
+    await expect(createAppointment(patientId, {
+      doctorName: 'Dr. Example',
+      appointmentDate: new Date('2035-06-15T10:00:00.000Z'),
+      reason: 'Routine visit',
+      patientId: new mongoose.Types.ObjectId()
+    })).rejects.toMatchObject({ status: 400, code: 'INVALID_APPOINTMENT' });
+
+    expect(Appointment.create).not.toHaveBeenCalled();
+  });
+
   test('invalidates the patient cache after updating an appointment', async () => {
     const appointment = { _id: appointmentId, patientId };
     Appointment.findByIdAndUpdate.mockResolvedValue(appointment);
@@ -99,6 +114,23 @@ describe('appointment cache service integration', () => {
     Appointment.findByIdAndDelete.mockResolvedValue(appointment);
 
     await expect(deleteAppointment(appointmentId)).resolves.toBe(appointment);
+    expect(appointmentCache.invalidate).toHaveBeenCalledWith(patientId.toString());
+  });
+
+  test('cancels only the current patient appointment and invalidates their list cache', async () => {
+    const appointment = { _id: appointmentId, patientId, status: 'cancelled' };
+    Appointment.findOneAndUpdate.mockResolvedValue(appointment);
+
+    await expect(cancelPatientAppointment(appointmentId, patientId)).resolves.toBe(appointment);
+    expect(Appointment.findOneAndUpdate).toHaveBeenCalledWith(
+      {
+        _id: appointmentId,
+        patientId,
+        status: { $in: ['pending', 'confirmed'] }
+      },
+      { $set: { status: 'cancelled' } },
+      { new: true, runValidators: true }
+    );
     expect(appointmentCache.invalidate).toHaveBeenCalledWith(patientId.toString());
   });
 });

@@ -1,5 +1,12 @@
 function toSafeError(error) {
   if (error && error.code === 11000) {
+    if (error.keyPattern?.doctorName && error.keyPattern?.appointmentDate) {
+      const conflictError = new Error('This doctor already has an active appointment at that time');
+      conflictError.status = 409;
+      conflictError.code = 'APPOINTMENT_SLOT_TAKEN';
+      return conflictError;
+    }
+
     const duplicateError = new Error('A patient with this email already exists');
     duplicateError.status = 409;
     duplicateError.code = 'DUPLICATE_PATIENT_EMAIL';

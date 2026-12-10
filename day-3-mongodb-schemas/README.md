@@ -1,6 +1,6 @@
 # Day 3 — Clinic Appointment MongoDB Schemas
 
-Patient and appointment persistence for a clinic appointment portal, implemented with Node.js and Mongoose. This project demonstrates models, validation, indexes, and a small service/example layer; it does not add HTTP routes.
+Patient and appointment persistence for a clinic appointment portal, implemented with Node.js and Mongoose. The original Day 3 scope was models, validation, indexes, and services. Day 15 adds a small Express API and patient authentication while keeping the existing service and cache architecture.
 
 ## Schemas and relationship
 
@@ -146,7 +146,7 @@ The old records remain because `mongo_data` is a named volume; the one-shot samp
 
 ## Day 11 — Redis caching for patient appointments
 
-Redis now optionally caches the existing `getPatientAppointments(patientId)` service query. This project still has no Express server or HTTP routes, so it does not expose a new `GET /api/appointments` endpoint. If an authenticated API is added later, this service can back a patient-scoped route such as `GET /api/patients/:patientId/appointments`; the route must derive or verify the patient ID from the authenticated identity before calling the service.
+Redis optionally caches the existing `getPatientAppointments(patientId)` service query. At the time of the Day 11 change, this project had no Express server or authentication. The Day 15 API now uses this patient-scoped service only after verifying a signed patient token; it does not accept a patient ID from the appointments-list URL.
 
 ### Cache behavior
 
@@ -154,7 +154,7 @@ Redis now optionally caches the existing `getPatientAppointments(patientId)` ser
 - **TTL:** `REDIS_CACHE_TTL_SECONDS`, default `60` seconds. The short expiry limits how long stale data can remain if invalidation fails.
 - **Read:** validate the patient ID, look up the patient-scoped Redis entry, and return a hit without querying MongoDB. On a miss or Redis error, query MongoDB, populate only the patient's `fullName`, and attempt to cache the JSON-safe result.
 - **Invalidation:** successful appointment creation, update, and deletion remove the corresponding patient's list key. Redis errors during invalidation are logged without patient details; the TTL is the fallback.
-- **Privacy:** Redis keys and hit/miss logs contain no patient names, email, phone, or appointment reason. Cache payloads are patient-scoped and contain the fields returned by the existing appointment query. Redis should remain on a private network and use authentication/TLS in production. The project has no authentication middleware, so a future HTTP route must enforce ownership before this service is used; cache keys are not an authorization mechanism. Never cache credentials or tokens.
+- **Privacy:** Redis keys and hit/miss logs contain no patient names, email, phone, or appointment reason. Cache payloads are patient-scoped and contain appointment fields returned by the query. The API authenticates and scopes the patient before calling the service; cache keys are not an authorization mechanism. Redis should remain on a private network and use authentication/TLS in production. Never cache credentials or tokens.
 - **Failure mode:** Redis is an optional cache. If unavailable, the service continues with MongoDB. Cache errors are logged without including patient data.
 
 `src/config/redis.js` reads `REDIS_URL` and provides a reusable Redis client. `src/services/appointmentCache.js` owns the key format, TTL, and safe cache operations. `appointmentService.js` owns the cache-aside read and write invalidation behavior.
@@ -199,3 +199,118 @@ The automated service test simulates ten requests while a cache entry remains va
 - `npm run test:integration` — attempted, but MongoDB Memory Server could not connect because the sandbox denied its local socket (`EACCES 127.0.0.1:<port>`). The database-backed suite is not verified here.
 - `docker compose config --quiet` — not verified because this environment reports that `docker compose` is an unknown command and cannot read the user's Docker CLI config. Redis container startup and its health check must be verified on a machine with Docker Compose available.
 - No live Redis response-time measurement is claimed.
+
+## Day 15 — Component-level system design and API
+
+### Project status and scope
+
+This repository contains the Clinic Portal's Node.js/Mongoose patient and appointment models, appointment services, MongoDB persistence, and an optional Redis cache. There is **no existing frontend, doctor account/role model, or reminder/notification workflow**. This task adds a small patient-facing REST API rather than a new UI, doctor subsystem, or queue. A doctor interface is shown as a future client in the diagram; staff authentication and doctor management still need product requirements before implementation.
+
+### Component architecture
+
+```mermaid
+flowchart LR
+  PatientUI[Patient web or mobile client]
+  DoctorUI[Doctor interface - future]
+  API[Express REST API]
+  Auth[JWT authentication and patient ownership checks]
+  PatientService[Patient registration and profile endpoints]
+  AppointmentService[Appointment booking, listing, cancellation]
+  Cache[(Optional Redis cache)]
+  Mongo[(MongoDB: patients and appointments)]
+  Queue[Reminder queue - not added]
+  Mail[Email or SMS provider - not added]
+
+  PatientUI -->|HTTPS JSON + bearer token| API
+  DoctorUI -. future staff API and role checks .-> API
+  API --> Auth
+  Auth --> PatientService
+  Auth --> AppointmentService
+  PatientService --> Mongo
+  AppointmentService --> Mongo
+  AppointmentService -. patient-scoped cache-aside .-> Cache
+  AppointmentService -. future asynchronous reminders .-> Queue
+  Queue -. future worker .-> Mail
+
+  subgraph ApiFailureBoundary[API request failure boundary]
+    API
+    Auth
+    PatientService
+    AppointmentService
+  end
+  Cache -. Redis failure: continue with MongoDB .-> AppointmentService
+  Mongo -. database failure: return generic service error .-> API
+```
+
+### REST API responsibilities
+
+| Method and route | Access | Responsibility |
+|---|---|---|
+| `POST /api/auth/register` | Public | Create a patient account, hash the password, return profile and short-lived token |
+| `POST /api/auth/login` | Public | Verify credentials and return a token with generic invalid-credential errors |
+| `GET /api/patients/me` | Patient JWT | Return only the authenticated patient's selected profile fields |
+| `POST /api/appointments` | Patient JWT | Book for the authenticated patient; ignores/rejects client-supplied patient IDs |
+| `GET /api/appointments/me` | Patient JWT | List only the authenticated patient's appointments |
+| `PATCH /api/appointments/:appointmentId/cancel` | Patient JWT | Cancel only that patient's pending or confirmed appointment |
+| `GET /health` | Public | Basic process health response; does not expose database details |
+
+Use the token returned by registration/login as `Authorization: Bearer <token>`. Example booking body:
+
+```json
+{
+  "doctorName": "Dr. Jordan Example",
+  "appointmentDate": "2035-06-15T10:00:00.000Z",
+  "reason": "Routine consultation"
+}
+```
+
+Success returns **201 Created**. A conflicting active booking returns **409 Conflict**. Missing/invalid credentials return **401**. An attempt to access a missing or another patient's appointment returns the same **404** response to avoid confirming another patient's record exists. Invalid fields return **400**; database connectivity failures during requests return a generic **503**. Passwords are hashed with bcrypt; the stored `passwordHash` is excluded from normal patient queries and JSON output. JWTs use HS256, a one-hour expiry, issuer/audience checks, and a `JWT_SECRET` of at least 32 characters. Production must use HTTPS, a strong secret held by a secret manager, and shared rate limits on registration/login.
+
+### Database design and booking safety
+
+- `Patient` stores name, normalized unique email, phone, optional birth date, and an optional password hash. The password hash is populated for registered accounts only; existing sample patients remain compatible but cannot log in until migrated.
+- `Appointment.patientId` references one patient. A patient can have many appointments; appointment reads populate only the patient's name.
+- `Appointment` currently stores `doctorName` as a string, appointment timestamp, reason, and status. There is no `Doctor` model yet.
+- Existing `{ patientId: 1, appointmentDate: 1 }` supports patient appointment history. A unique, case-insensitive partial index on `{ doctorName: 1, appointmentDate: 1 }` covers `pending` and `confirmed` appointments. MongoDB enforces this index atomically, preventing simultaneous requests from double-booking the same doctor and exact timestamp. Cancelled/completed appointments do not reserve a slot.
+- For a larger clinic, replace free-text doctor names with a `Doctor` reference and model slot duration/time zones. This student implementation treats the exact stored timestamp as a slot.
+- In production, ensure the new unique index is built before accepting bookings and resolve any existing duplicate active slots first. If automatic Mongoose index creation is disabled, deploy the index explicitly.
+
+### Cache and queue decisions
+
+Redis is **already present** and used for appointment reads, so the API reuses it rather than adding a second caching layer. Keys are `appointments:patient:<patientId>` with a 60-second default TTL. Appointment create/update/delete/cancel invalidates that patient's entry. Cache failure falls back to MongoDB; patient authentication/ownership is always checked before the service is called. Do not expose Redis publicly; use private networking, credentials, and TLS in production. Redis is optional and is not the source of truth.
+
+No queue is added. There is no reminder delivery workflow or email/SMS integration, and synchronous booking does not need a broker. If scheduled reminders become a requirement, add a durable queue and worker later so provider outages/retries do not delay booking or fail the API request.
+
+### Bottleneck, failure boundary, and scaling
+
+- **Likely bottleneck:** popular doctors and appointment-list reads. The unique slot index makes booking correctness safe under concurrency; the patient/date compound index and patient-scoped Redis cache reduce read work. MongoDB remains authoritative.
+- **Failure boundary:** Redis errors are isolated by the cache helper and fall back to MongoDB. Database failures return a generic 503 for affected requests; they do not return sensitive error details. The API must have MongoDB available at startup. A production deployment should add readiness checks, monitoring, and recovery procedures.
+- **Scaling:** the API is stateless and can run multiple instances behind a load balancer; JWT authentication does not require sticky sessions. Shared Redis keeps patient cache entries common to instances. MongoDB indexes support the main queries. A read replica is a later option only if read volume justifies replication lag and operational cost.
+- **Privacy:** patient records and appointment reasons are returned only behind patient JWT checks. This implementation has no clinician roles or doctor-record access, so the future doctor interface must not reuse patient authorization as a substitute for staff-specific role/record permissions.
+
+### Setup and run
+
+From `day-3-mongodb-schemas`, copy the example environment file and set local MongoDB connection details and a unique JWT secret:
+
+```powershell
+Copy-Item .env.example .env
+npm install
+npm run start:api
+```
+
+Set `MONGODB_URI`, `JWT_SECRET` (at least 32 characters), and optionally `PORT`, `REDIS_URL`, and `REDIS_CACHE_TTL_SECONDS`. Use `http://localhost:3000` for local development only. The existing `npm start` and Docker Compose one-shot sample-data workflow are preserved; run `npm run start:api` to start the HTTP server. The Compose file has not been changed to deploy a long-running API service.
+
+Run fast tests with:
+
+```powershell
+npm test
+npm run test:integration
+```
+
+### Day 15 verification
+
+- Schema, cache, appointment-service, and authentication tests pass when run separately (password hashing/JWT, cache invalidation, and schema/index declarations are covered).
+- The HTTP API tests use Supertest and require local socket access. In this execution environment they fail before reaching the app because the sandbox denies loopback connections (`EACCES 127.0.0.1:<port>`); route-level HTTP behavior is not verified here. Run `npm test` in an environment that permits local sockets to verify these tests.
+- MongoDB-backed integration tests, including the unique booking constraint and index installation, also require MongoDB Memory Server local sockets and are not verified in this sandbox.
+- `npm audit --omit=dev` reports two critical advisories in the existing Mongoose/MongoDB driver dependency chain. npm indicates the available fix requires a breaking Mongoose 9 upgrade; assess and schedule that upgrade before production rather than applying an unreviewed major-version migration here.
+- No live Redis, database, or browser/frontend run is claimed. The architecture diagram distinguishes implemented API/cache/database components from future doctor UI and reminder queue components.
