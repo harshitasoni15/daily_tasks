@@ -27,6 +27,18 @@ describe('Mongoose schema validation and indexes (no database required)', () => 
     expect(validPatient.email).toBe('taylor@example.test');
   });
 
+  test('keeps password hashes unselected and out of JSON responses', () => {
+    const patient = new Patient({
+      fullName: 'Taylor Example',
+      email: 'taylor@example.test',
+      phoneNumber: '+1 555 010 2041',
+      passwordHash: 'stored-hash'
+    });
+
+    expect(Patient.schema.path('passwordHash').options.select).toBe(false);
+    expect(patient.toJSON()).not.toHaveProperty('passwordHash');
+  });
+
   test('validates required appointment fields, status, date, and ObjectId type', () => {
     const missing = new Appointment({}).validateSync();
     expect(missing.name).toBe('ValidationError');
@@ -53,7 +65,17 @@ describe('Mongoose schema validation and indexes (no database required)', () => 
       [{ email: 1 }, { unique: true, background: true }]
     ]);
     expect(Appointment.schema.indexes()).toEqual([
-      [{ patientId: 1, appointmentDate: 1 }, { background: true }]
+      [{ patientId: 1, appointmentDate: 1 }, { background: true }],
+      [{
+        doctorName: 1,
+        appointmentDate: 1
+      }, {
+        name: 'active_doctor_slot_unique',
+        unique: true,
+        collation: { locale: 'en', strength: 2 },
+        partialFilterExpression: { status: { $in: ['pending', 'confirmed'] } },
+        background: true
+      }]
     ]);
   });
 
@@ -71,5 +93,16 @@ describe('Mongoose schema validation and indexes (no database required)', () => 
     expect(safeError.code).toBe('DUPLICATE_PATIENT_EMAIL');
     expect(safeError.message).toBe('A patient with this email already exists');
     expect(safeError.message).not.toContain('private@example.test');
+  });
+
+  test('maps a duplicate active doctor slot to a safe conflict', () => {
+    expect(toSafeError({
+      code: 11000,
+      keyPattern: { doctorName: 1, appointmentDate: 1 }
+    })).toMatchObject({
+      status: 409,
+      code: 'APPOINTMENT_SLOT_TAKEN',
+      message: 'This doctor already has an active appointment at that time'
+    });
   });
 });

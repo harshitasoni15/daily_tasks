@@ -113,7 +113,17 @@ describe('Patient and Appointment database integration', () => {
       [{ email: 1 }, { unique: true, background: true }]
     ]);
     expect(Appointment.schema.indexes()).toEqual([
-      [{ patientId: 1, appointmentDate: 1 }, { background: true }]
+      [{ patientId: 1, appointmentDate: 1 }, { background: true }],
+      [{
+        doctorName: 1,
+        appointmentDate: 1
+      }, {
+        name: 'active_doctor_slot_unique',
+        unique: true,
+        collation: { locale: 'en', strength: 2 },
+        partialFilterExpression: { status: { $in: ['pending', 'confirmed'] } },
+        background: true
+      }]
     ]);
     const indexes = await Appointment.collection.indexes();
     expect(indexes.some((index) => index.name === 'patientId_1_appointmentDate_1')).toBe(true);
@@ -139,5 +149,32 @@ describe('Patient and Appointment database integration', () => {
       earlier.toISOString(),
       later.toISOString()
     ]);
+  });
+
+  test('prevents two active bookings for the same doctor and time, but allows rebooking after cancellation', async () => {
+    const firstPatient = await createPatient(validPatient());
+    const secondPatient = await createPatient(validPatient());
+    const slot = new Date('2035-06-15T10:00:00.000Z');
+    await createAppointment(firstPatient._id, validAppointment(firstPatient._id, {
+      appointmentDate: slot
+    }));
+
+    await expect(createAppointment(secondPatient._id, validAppointment(secondPatient._id, {
+      appointmentDate: slot,
+      doctorName: 'dr. jordan example'
+    }))).rejects.toMatchObject({
+      status: 409,
+      code: 'APPOINTMENT_SLOT_TAKEN',
+      message: 'This doctor already has an active appointment at that time'
+    });
+
+    await Appointment.updateOne(
+      { patientId: firstPatient._id },
+      { $set: { status: 'cancelled' } }
+    );
+    await expect(createAppointment(secondPatient._id, validAppointment(secondPatient._id, {
+      appointmentDate: slot,
+      doctorName: 'dr. jordan example'
+    })).then((appointment) => appointment.status)).resolves.toBe('pending');
   });
 });

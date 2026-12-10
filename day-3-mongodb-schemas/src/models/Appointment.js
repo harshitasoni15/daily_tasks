@@ -58,5 +58,14 @@ appointmentSchema.pre('validate', async function validatePatientReference() {
 });
 
 appointmentSchema.index({ patientId: 1, appointmentDate: 1 });
+appointmentSchema.index(
+  { doctorName: 1, appointmentDate: 1 },
+  {
+    name: 'active_doctor_slot_unique',
+    unique: true,
+    collation: { locale: 'en', strength: 2 },
+    partialFilterExpression: { status: { $in: ['pending', 'confirmed'] } }
+  }
+);
 
 module.exports = mongoose.model('Appointment', appointmentSchema);

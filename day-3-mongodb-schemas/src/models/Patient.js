@@ -25,6 +25,10 @@ const patientSchema = new mongoose.Schema(
       maxlength: [24, 'Phone number must not exceed 24 characters'],
       match: [/^\+?[0-9()\-\s]+$/, 'Phone number contains invalid characters']
     },
+    passwordHash: {
+      type: String,
+      select: false
+    },
     dateOfBirth: {
       type: Date,
       validate: {
@@ -33,7 +37,16 @@ const patientSchema = new mongoose.Schema(
       }
     }
   },
-  { timestamps: true }
+  {
+    timestamps: true,
+    toJSON: {
+      transform(document, result) {
+        delete result.passwordHash;
+        delete result.__v;
+        return result;
+      }
+    }
+  }
 );
 
 patientSchema.index({ email: 1 }, { unique: true });
