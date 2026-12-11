@@ -6,6 +6,7 @@ const Exam = require('../models/Exam');
 const RealtimeAttempt = require('../models/RealtimeAttempt');
 const AppError = require('../errors/AppError');
 const { getJwtSecret } = require('../utils/token');
+const { enqueueQuizResult } = require('../queue/quizResultQueue');
 
 const CLIENT_EVENTS = {
   join: new Set(['examId', 'attemptId', 'eventId']),
@@ -243,13 +244,6 @@ async function restoreSubmittedAttempt(session, exam) {
     questionId: answer.questionId,
     selectedOption: answer.selectedOption
   }));
-  const answerByQuestion = new Map(
-    answers.map((answer) => [answer.questionId.toString(), answer.selectedOption])
-  );
-  const score = exam.questions.reduce((total, question) => (
-    total + (answerByQuestion.get(question._id.toString()) === question.correctOption ? 1 : 0)
-  ), 0);
-
   const attempt = await Attempt.findOneAndUpdate(
     { realtimeAttemptId: session._id },
     {
@@ -258,9 +252,11 @@ async function restoreSubmittedAttempt(session, exam) {
         studentId: session.studentId,
         examId: session.examId,
         answers,
-        score,
         totalQuestions: exam.questions.length,
-        submittedAt: session.submittedAt || session.updatedAt || new Date()
+        submittedAt: session.submittedAt || session.updatedAt || new Date(),
+        status: 'PENDING',
+        score: null,
+        feedback: null
       }
     },
     { new: true, upsert: true, setDefaultsOnInsert: true }
@@ -272,6 +268,21 @@ async function restoreSubmittedAttempt(session, exam) {
       { $set: { finalAttemptId: attempt._id } }
     );
     session.finalAttemptId = attempt._id;
+  }
+  if (attempt.status !== 'COMPLETED') {
+    try {
+      await enqueueQuizResult({
+        quizAttemptId: attempt._id.toString(),
+        studentId: session.studentId.toString(),
+        quizId: session.examId.toString(),
+        submittedAt: attempt.submittedAt.toISOString()
+      });
+    } catch (error) {
+      console.error(JSON.stringify({
+        event: 'quiz_job_enqueue_failed',
+        quizAttemptId: attempt._id.toString()
+      }));
+    }
   }
   return attempt;
 }

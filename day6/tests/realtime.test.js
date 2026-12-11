@@ -19,6 +19,9 @@ jest.mock('../src/models/RealtimeAttempt', () => ({
   findById: jest.fn(),
   updateOne: jest.fn()
 }));
+jest.mock('../src/queue/quizResultQueue', () => ({
+  enqueueQuizResult: jest.fn().mockResolvedValue({ id: 'job-id' })
+}));
 
 const JWT_SECRET = 'realtime-test-secret-with-at-least-thirty-two-characters';
 const studentId = new mongoose.Types.ObjectId();
@@ -344,7 +347,9 @@ describe('Socket.IO real-time exam tracking', () => {
     expect(finalAttemptUpdate[1].$setOnInsert).toMatchObject({
       studentId,
       examId,
-      score: 1,
+      score: null,
+      status: 'PENDING',
+      feedback: null,
       totalQuestions: 1,
       answers: [{ questionId, selectedOption: 'B' }]
     });

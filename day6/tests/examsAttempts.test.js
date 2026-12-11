@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Exam = require('../src/models/Exam');
 const Attempt = require('../src/models/Attempt');
+const { enqueueQuizResult } = require('../src/queue/quizResultQueue');
 const { getExamQuestions } = require('../src/controllers/examController');
 const { submitAttempt, getAttempt } = require('../src/controllers/attemptController');
 
@@ -10,6 +11,9 @@ jest.mock('../src/models/Exam', () => ({
 jest.mock('../src/models/Attempt', () => ({
   create: jest.fn(),
   findOne: jest.fn()
+}));
+jest.mock('../src/queue/quizResultQueue', () => ({
+  enqueueQuizResult: jest.fn()
 }));
 
 function response() {
@@ -52,7 +56,20 @@ describe('exam delivery and attempt ownership', () => {
       }]
     };
     Exam.findOne.mockReturnValue({ select: jest.fn().mockResolvedValue(exam) });
-    const createdAttempt = { id: 'attempt-id', studentId: 'authenticated-student', examId };
+    const createdAttempt = {
+      id: 'attempt-id',
+      _id: { toString: () => 'attempt-id' },
+      studentId: 'authenticated-student',
+      examId,
+      submittedAt: new Date('2026-01-01T00:00:00.000Z'),
+      status: 'PENDING',
+      toObject: () => ({
+        id: 'attempt-id',
+        studentId: 'authenticated-student',
+        examId,
+        status: 'PENDING'
+      })
+    };
     Attempt.create.mockResolvedValue(createdAttempt);
     const res = response();
 
@@ -66,8 +83,16 @@ describe('exam delivery and attempt ownership', () => {
       studentId: 'authenticated-student',
       examId,
       answers: [{ questionId: questionId.toString(), selectedOption: 'B' }],
-      score: 1,
-      totalQuestions: 1
+      score: null,
+      totalQuestions: 1,
+      status: 'PENDING',
+      feedback: null
+    });
+    expect(enqueueQuizResult).toHaveBeenCalledWith({
+      quizAttemptId: 'attempt-id',
+      studentId: 'authenticated-student',
+      quizId: examId.toString(),
+      submittedAt: '2026-01-01T00:00:00.000Z'
     });
     expect(res.status).toHaveBeenCalledWith(201);
   });

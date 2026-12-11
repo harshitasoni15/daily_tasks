@@ -29,8 +29,19 @@ const attemptSchema = new mongoose.Schema(
     },
     submittedAt: { type: Date, required: true, default: Date.now, immutable: true },
     answers: { type: [answerSchema], required: true, immutable: true },
-    score: { type: Number, required: true, min: 0, immutable: true },
-    totalQuestions: { type: Number, required: true, min: 1, immutable: true }
+    score: { type: Number, default: null, min: 0 },
+    totalQuestions: { type: Number, required: true, min: 1 },
+    status: {
+      type: String,
+      enum: ['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED'],
+      default: 'PENDING',
+      required: true
+    },
+    feedback: { type: String, default: null, maxlength: 5000 },
+    processingStartedAt: { type: Date, default: null },
+    completedAt: { type: Date, default: null },
+    processingError: { type: String, default: null, maxlength: 500 },
+    processingAttempts: { type: Number, default: 0, min: 0 }
   },
   { timestamps: true }
 );

@@ -145,7 +145,8 @@ describe('Online exam authentication integration', () => {
     expect(submitted.status).toBe(201);
     expect(submitted.body.data.studentId).toBe(student.id);
     expect(submitted.body.data.examId).toBe(exam.id);
-    expect(submitted.body.data.score).toBe(1);
+    expect(submitted.body.data.status).toBe('PENDING');
+    expect(submitted.body.data.score).toBeNull();
     expect(submitted.body.data.submittedAt).toBeTruthy();
 
     const ownAttempt = await request(app).get(`/api/attempts/${submitted.body.data._id}`)

@@ -270,3 +270,160 @@ For production, also add rate limits for registration/login, email verification,
 - Students may submit a subset of questions; duplicate/unknown question IDs and invalid options are rejected.
 - Scores are returned after submission; answer keys are never sent to students.
 - A student cannot distinguish a nonexistent attempt from another student's attempt (both return 404).
+
+## Day 16 — Asynchronous quiz result processing
+
+### Why a queue is used
+
+Quiz submission only stores the student's answers and a PENDING attempt immediately. Score calculation and feedback generation run afterward in a separate worker. This keeps the HTTP submission endpoint quick and prevents a temporary Redis or worker problem from deleting the saved attempt. Redis and BullMQ add infrastructure, but they provide retries, separate worker processes, visibility, and a durable local queue for a longer-running or failure-prone operation.
+
+### Architecture
+
+```mermaid
+flowchart LR
+  Student[Student HTTP or Socket.IO client] --> API[Express submission endpoint]
+  API -->|Save immutable answers| Mongo[(MongoDB Attempt)]
+  API -->|Job add| Redis[(Redis + BullMQ)]
+  Redis --> Worker[BullMQ worker]
+  Worker --> Exam[(MongoDB Exam answer keys)]
+  Worker --> Mongo
+  Worker -->|Permanent failure| DLQ[(quiz-result-dead-letter)]
+  Student -->|GET attempt status| API
+  API --> Mongo
+```
+
+The HTTP API and Socket.IO submission paths both create a PENDING Attempt and add the same job shape. The worker is the only component that calculates score and creates feedback.
+
+### Job payload and queue configuration
+
+The job name is `process-quiz-result`. BullMQ uses `quizAttemptId` as the deduplication/job ID:
+
+```json
+{
+  "quizAttemptId": "attempt-object-id",
+  "studentId": "student-object-id",
+  "quizId": "exam-object-id",
+  "submittedAt": "2026-01-01T00:00:00.000Z"
+}
+```
+
+- Main queue: `quiz-result-processing`
+- Dead-letter queue: `quiz-result-dead-letter`
+- Maximum attempts: **3** (initial attempt plus two retries)
+- Backoff: **exponential**
+- Initial delay: **2 seconds**
+- Completed jobs retain the newest 100 records; failed jobs remain so they can be inspected.
+
+BullMQ retry delays follow the exponential strategy (approximately 2 seconds, then 4 seconds for the two retry attempts). The worker logs a structured failure event containing the job ID, attempt ID, attempt number, and failure reason, without student content or answer keys.
+
+### Status and API behavior
+
+Each Attempt exposes these processing states:
+
+| Status | Student response |
+|---|---|
+| `PENDING` | The quiz is waiting for result processing |
+| `PROCESSING` | The quiz is being evaluated |
+| `COMPLETED` | The score and feedback are returned |
+| `FAILED` | Processing failed after retries |
+
+`GET /api/attempts/:attemptId` remains student-owner/admin protected and now returns:
+
+```json
+{
+  "success": true,
+  "data": {
+    "quizAttemptId": "attempt-id",
+    "status": "PROCESSING",
+    "message": "Your quiz is being evaluated. Please wait.",
+    "score": null,
+    "feedback": null,
+    "totalQuestions": 10,
+    "submittedAt": "2026-01-01T00:00:00.000Z"
+  }
+}
+```
+
+Completed responses include the calculated score and feedback. A failed response does not disclose the internal worker exception.
+
+If Redis cannot accept a newly submitted job, the HTTP submission still returns **201** because the Attempt was saved. The response marks `processing.queued: false` and instructs the student to use the reprocessing endpoint. `POST /api/attempts/:attemptId/requeue` is protected and resets a non-completed attempt to PENDING before re-enqueueing it.
+
+### Idempotency and partial failure
+
+The `quizAttemptId` is both the BullMQ job ID and the unique processing key. `processQuizResult`:
+
+1. Verifies that the attempt belongs to the payload's exam and student.
+2. Returns without database updates if the attempt is already `COMPLETED`.
+3. Atomically marks the attempt `PROCESSING` and increments `processingAttempts`.
+4. Reads the server answer key and calculates the score.
+5. Performs an update only if the attempt is not already completed.
+
+This makes a retry or duplicate delivery a no-op after completion and prevents duplicate feedback/score updates. If a worker fails after the processing marker but before completion, BullMQ retries; the failure listener restores non-completed attempts to PENDING between retries.
+
+### Dead-letter handling
+
+After the third attempt fails, the worker:
+
+- Sets the Attempt status to `FAILED`.
+- Stores a safe processing error.
+- Adds a job to `quiz-result-dead-letter`.
+- Includes the original job ID, original payload, failure reason, timestamp, and `attemptsMade`.
+
+Inspect the dead-letter queue using BullMQ/Redis tools or a small queue inspector. Because the record contains only IDs and operational metadata, it can be manually reprocessed through `POST /api/attempts/:attemptId/requeue`.
+
+### Run Redis, API, and worker
+
+Set `REDIS_URL` in `.env`, for example:
+
+```env
+REDIS_URL=redis://127.0.0.1:6379
+```
+
+Start Redis locally with Docker:
+
+```powershell
+docker run --name learning-redis -p 6379:6379 -d redis:7-alpine
+```
+
+In separate terminals:
+
+```powershell
+Set-Location .\day6
+npm start
+```
+
+```powershell
+Set-Location .\day6
+npm run worker
+```
+
+The API requires MongoDB and `JWT_SECRET`. Redis is needed only when a submission is queued or a worker processes jobs; a queue outage must not remove the saved submission.
+
+### Tests
+
+```powershell
+npm test
+```
+
+The queue test suite verifies:
+
+- HTTP submission creates a BullMQ job payload.
+- A PENDING Attempt becomes completed by the processor.
+- Score and feedback are generated.
+- The first failed attempt remains retryable.
+- A third failed attempt becomes `FAILED` and enters the dead-letter queue.
+- A duplicate call for an already completed attempt performs no score update.
+
+The actual unit-test run completed in this environment:
+
+```text
+Test Suites: 6 passed, 6 total
+Tests:       29 passed, 29 total
+Snapshots:   0 total
+```
+
+This is unit-level evidence for queue payload, result processing, retry-state transitions, duplicate processing, and dead-letter data. A live Redis, BullMQ retry timer, and MongoDB integration test requires running Redis and MongoDB and is not claimed here. Run `npm run test:integration` only in an environment that permits local MongoDB/HTTP sockets.
+
+### Trade-offs
+
+Asynchronous processing avoids blocking the submission response while the system calculates results and generates feedback. BullMQ provides retries, backoff, job IDs, worker concurrency, and a clean Redis-backed processing model. The trade-offs are Redis infrastructure, eventual consistency between submission and result, worker monitoring, and operational handling of failed/dead-letter jobs. This assignment does not add course progress or feedback tables; feedback is intentionally stored directly on the Attempt as a single generated summary.
