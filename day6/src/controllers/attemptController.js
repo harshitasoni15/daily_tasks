@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Exam = require('../models/Exam');
 const Attempt = require('../models/Attempt');
 const AppError = require('../errors/AppError');
+const { enqueueQuizResult } = require('../queue/quizResultQueue');
 
 function validateAnswers(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
@@ -34,7 +35,6 @@ async function submitAttempt(req, res, next) {
 
     const questions = new Map(exam.questions.map((question) => [question._id.toString(), question]));
     const seenQuestions = new Set();
-    let score = 0;
     const answers = req.body.answers.map((answer) => {
       const questionId = answer.questionId;
       const question = questions.get(questionId);
@@ -46,7 +46,6 @@ async function submitAttempt(req, res, next) {
         throw new AppError(400, 'Selected option is not valid for this question');
       }
       seenQuestions.add(questionId);
-      if (question.correctOption === selectedOption) score += 1;
       return { questionId, selectedOption };
     });
 
@@ -54,10 +53,39 @@ async function submitAttempt(req, res, next) {
       studentId: req.user.id,
       examId: exam._id,
       answers,
-      score,
-      totalQuestions: exam.questions.length
+      score: null,
+      totalQuestions: exam.questions.length,
+      status: 'PENDING',
+      feedback: null
     });
-    return res.status(201).json({ success: true, data: attempt });
+    let queued = true;
+    try {
+      await enqueueQuizResult({
+        quizAttemptId: attempt._id.toString(),
+        studentId: req.user.id,
+        quizId: exam._id.toString(),
+        submittedAt: attempt.submittedAt.toISOString()
+      });
+    } catch (error) {
+      queued = false;
+      console.error(JSON.stringify({
+        event: 'quiz_job_enqueue_failed',
+        quizAttemptId: attempt._id.toString()
+      }));
+    }
+    return res.status(201).json({
+      success: true,
+      data: {
+        ...attempt.toObject(),
+        processing: {
+          queued,
+          status: 'PENDING',
+          message: queued
+            ? 'Your quiz result is being processed.'
+            : 'Your quiz was saved, but result processing could not be started. Use the reprocessing endpoint.'
+        }
+      }
+    });
   } catch (error) {
     return next(error);
   }
@@ -76,11 +104,71 @@ async function getAttempt(req, res, next) {
     if (!attempt) {
       throw new AppError(404, 'Attempt not found');
     }
-    return res.status(200).json({ success: true, data: attempt });
+    const statusMessages = {
+      PENDING: 'Your quiz is waiting for result processing.',
+      PROCESSING: 'Your quiz is being evaluated. Please wait.',
+      COMPLETED: 'Your quiz result is ready.',
+      FAILED: 'Result processing failed. Please contact support or reprocess the attempt.'
+    };
+    return res.status(200).json({
+      success: true,
+      data: {
+        quizAttemptId: attempt._id.toString(),
+        status: attempt.status,
+        message: statusMessages[attempt.status],
+        score: attempt.status === 'COMPLETED' ? attempt.score : null,
+        feedback: attempt.status === 'COMPLETED' ? attempt.feedback : null,
+        totalQuestions: attempt.totalQuestions,
+        submittedAt: attempt.submittedAt
+      }
+    });
   } catch (error) {
     return next(error);
   }
 }
 
-module.exports = { submitAttempt, getAttempt, validateAnswers };
+async function requeueAttempt(req, res, next) {
+  try {
+    if (!mongoose.isObjectIdOrHexString(req.params.attemptId)) {
+      throw new AppError(400, 'Invalid attempt ID');
+    }
+    const filter = { _id: req.params.attemptId };
+    if (req.user.role === 'student') {
+      filter.studentId = req.user.id;
+    }
+    const attempt = await Attempt.findOne(filter);
+    if (!attempt) {
+      throw new AppError(404, 'Attempt not found');
+    }
+    if (attempt.status === 'COMPLETED') {
+      return res.status(200).json({
+        success: true,
+        data: { quizAttemptId: attempt._id.toString(), status: 'COMPLETED', queued: false }
+      });
+    }
+
+    attempt.status = 'PENDING';
+    attempt.processingError = null;
+    await attempt.save();
+    await enqueueQuizResult({
+      quizAttemptId: attempt._id.toString(),
+      studentId: attempt.studentId.toString(),
+      quizId: attempt.examId.toString(),
+      submittedAt: attempt.submittedAt.toISOString()
+    });
+    return res.status(202).json({
+      success: true,
+      data: {
+        quizAttemptId: attempt._id.toString(),
+        status: 'PENDING',
+        queued: true,
+        message: 'Your quiz is waiting for result processing.'
+      }
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+module.exports = { submitAttempt, getAttempt, requeueAttempt, validateAnswers };
 

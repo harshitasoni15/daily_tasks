@@ -6,15 +6,18 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
+    "worker": "node src/queue/quizResultWorker.js",
     "dev": "node --watch src/server.js",
     "create-admin": "node scripts/createAdmin.js",
-    "test": "jest --runInBand --runTestsByPath tests/passwordToken.test.js tests/auth.test.js tests/examsAttempts.test.js tests/realtime.test.js tests/realtimeClient.test.js",
+    "test": "jest --runInBand --runTestsByPath tests/passwordToken.test.js tests/auth.test.js tests/examsAttempts.test.js tests/realtime.test.js tests/realtimeClient.test.js tests/quizQueue.test.js",
     "test:integration": "jest --runInBand --runTestsByPath tests/integration.test.js tests/realtime.integration.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
+    "bullmq": "^5.81.6",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
+    "ioredis": "^5.11.1",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.9.5",
     "socket.io": "^4.8.4",
